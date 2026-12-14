@@ -1,12 +1,13 @@
 {
   "name": "3d-airplane-scene",
-  "version": "2.0.0",
+  "type": "module",
+  "version": "3.1.0",
   "description": "AERO-X 3D Airplane Flight, Formation & Air Combat Sandbox powered by Three.js",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node portable.mjs",
     "preview": "vite preview",
-    "start": "node server.js"
+    "start": "vite --host 127.0.0.1 --open"
   },
   "dependencies": {
     "three": "^0.187.0"

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Sky } from 'three/addons/objects/Sky.js';
+import { addScenery, outerHeight, towns, airfield, paving } from './scenery.js';
 
 /**
  * Fast deterministic 2D value/gradient hash & FBM noise for terrain sculpting
@@ -81,13 +81,13 @@ export function getTerrainHeight(x, z) {
   // Distance from world origin for island falloff into deep ocean
   const r = Math.hypot(x, z);
   const oceanFalloff = 1.0 - smoothstep(1650, 2650, r);
-  if (oceanFalloff <= 0.001) return -28.0;
+  if (oceanFalloff <= 0.001) return outerHeight(x,z,fbm);
 
   // 1. Central Airbase Island plateau around (x: 0, z: 0), runway along Z [-480, 480]
   const runwayDistX = Math.abs(x) / 165.0;
-  const runwayDistZ = Math.abs(z) / 560.0;
+  const runwayDistZ = Math.abs(z) / 725.0;
   const runwayBox = Math.max(runwayDistX, runwayDistZ);
-  const runwayPlateauMask = 1.0 - smoothstep(0.68, 1.38, runwayBox);
+  const runwayPlateauMask = 1.0 - smoothstep(0.68, 0.79, runwayBox);
 
   // 2. Twin Mountain Ridges flanking a dramatic canyon pass around x = +-620, z = -300..-1200
   const leftPeak = Math.exp(-((x + 620) ** 2) / 115000 - ((z + 680) ** 2) / 280000) * 395;
@@ -106,6 +106,24 @@ export function getTerrainHeight(x, z) {
   const centralIslandBase = Math.exp(-(x * x) / 120000 - (z * z) / 480000) * 42.0;
   h = Math.max(h, -22.0 + centralIslandBase + n1 * 12.0);
 
+  // A tidal pass under the bridge and a winding gorge through the north ridge.
+  h += smoothstep(55,260,h)*fbm(x*.019,z*.019,3)*53;
+  const centre=-95+122*smoothstep(-760,-1260,z)+64*Math.sin((z+640)*.004);
+  const riverWidth=94+smoothstep(-725,-960,z)*100;
+  const valley=1-smoothstep(riverWidth,riverWidth+165,Math.abs(x-centre));
+  const waterway=valley*smoothstep(-490,-570,z)*(1-smoothstep(-1230,-1870,z));
+  h=THREE.MathUtils.lerp(h,-19+12*n1,waterway);
+  // Stone abutments rise to the two ends of the bridge.
+  const abutment=Math.hypot((Math.abs(x+95)-174)*1.1,z+640);
+  h=THREE.MathUtils.lerp(Math.max(55,h),h,smoothstep(14,58,abutment));
+  // Coastal valley on the eastern leg of the sightseeing route.
+  const east=smoothstep(-1250,-810,z)*(1-smoothstep(110,470,z));
+  const pass=1-smoothstep(64,240,Math.abs(x-402-46*Math.sin(z*.004)));
+  h=THREE.MathUtils.lerp(h,Math.min(h,29+32*n1+17*ridged),pass*east);
+  for (const [cx,cz,w,d,level] of towns) {
+    const box=Math.max(Math.abs(x-cx)-w,Math.abs(z-cz)-d);
+    if (box<84) h=THREE.MathUtils.lerp(level,h,smoothstep(0,84,box));
+  }
   // Apply archipelago ocean edge falloff & open deep-sea carrier channel
   h = THREE.MathUtils.lerp(-28.0, h, oceanFalloff);
   h = THREE.MathUtils.lerp(h, -28.0, carrierChannelMask);
@@ -232,53 +250,6 @@ export class WingtipRibbon {
     this.geometry.setDrawRange(0, (count - 1) * 6);
     this.material.opacity = THREE.MathUtils.clamp(0.58 * intensity, 0.08, 0.78);
   }
-}
-
-/**
- * Builds Runway Canvas Texture for realistic asphalt markings
- */
-function createRunwayTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 2048;
-  const ctx = canvas.getContext('2d');
-
-  // Dark weathered asphalt base
-  ctx.fillStyle = '#1e2430';
-  ctx.fillRect(0, 0, 512, 2048);
-
-  // Subtle tire skid marks along touchdown zones
-  ctx.fillStyle = 'rgba(10, 14, 22, 0.42)';
-  ctx.fillRect(175, 180, 162, 340);
-  ctx.fillRect(175, 1520, 162, 340);
-
-  // Side white edge lines
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(24, 24, 10, 2000);
-  ctx.fillRect(478, 24, 10, 2000);
-
-  // Dashed centerline
-  for (let y = 260; y < 1780; y += 84) {
-    ctx.fillRect(250, y, 12, 46);
-  }
-
-  // Threshold "piano keys" at both ends
-  for (let i = 0; i < 8; i++) {
-    const x = i < 4 ? 58 + i * 38 : 292 + (i - 4) * 38;
-    ctx.fillRect(x, 48, 22, 110);
-    ctx.fillRect(x, 1890, 22, 110);
-  }
-
-  // Aiming point blocks
-  ctx.fillRect(96, 310, 58, 130);
-  ctx.fillRect(358, 310, 58, 130);
-  ctx.fillRect(96, 1608, 58, 130);
-  ctx.fillRect(358, 1608, 58, 130);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
 }
 
 /**
@@ -609,12 +580,20 @@ function buildAircraftCarrier(scene) {
     // Diagonal cable-stayed fan struts
     for (const dir of [-1, 1]) {
       for (let c = 1; c <= 3; c++) {
-        const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 78, 6), bridgeCableMat);
-        cable.position.set(tx + dir * c * 16, 90, 0);
-        cable.rotation.z = dir * (0.42 + c * 0.14);
+        const length=c*18, rise=56+c*3;
+        const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.44,0.44,Math.hypot(length,rise),5), bridgeCableMat);
+        cable.position.set(tx+dir*length*.5,57+rise*.5,3);
+        cable.rotation.z=dir*Math.atan2(length,rise);
         bridge.add(cable);
       }
     }
+  }
+  for(const side of [-1,1]){
+    const rail=new THREE.Mesh(new THREE.BoxGeometry(340,1.3,.75),bridgeConcrete);
+    rail.position.set(0,BRIDGE_CONFIG.deckY+2.2,side*8.4);
+    const support=new THREE.Mesh(new THREE.BoxGeometry(8,66,18),bridgeConcrete);
+    support.position.set(side*158,22,0);
+    bridge.add(rail,support);
   }
   scene.add(bridge);
 
@@ -626,10 +605,7 @@ function buildAircraftCarrier(scene) {
  */
 export function createFlightWorld(scene, callbacks = {}) {
   // 1. Physical Sky + Sun + Lighting
-  const sky = new Sky();
-  sky.scale.setScalar(24000);
-  scene.add(sky);
-
+  const scenery = addScenery(scene, getTerrainHeight);
   const sunDirection = new THREE.Vector3();
   const sunLight = new THREE.DirectionalLight(0xffd7a8, 3.2);
   sunLight.castShadow = true;
@@ -680,146 +656,8 @@ export function createFlightWorld(scene, callbacks = {}) {
     fog: false
   });
   const stars = new THREE.Points(starGeo, starMat);
+  stars.renderOrder=-20;
   scene.add(stars);
-
-  // 3. Animated Specular Ocean Shader
-  const oceanUniforms = {
-    uTime: { value: 0 },
-    uWaveAmp: { value: 1.0 },
-    uSunDir: { value: new THREE.Vector3(0, 0.2, -1) },
-    uSunColor: { value: new THREE.Color(0xffb469) },
-    uDeepColor: { value: new THREE.Color(0x072642) },
-    uShallowColor: { value: new THREE.Color(0x0e7490) },
-    uSkyColor: { value: new THREE.Color(0xfd9853) },
-    uFogColor: { value: new THREE.Color(0xfdba74) },
-    uFogDensity: { value: 0.00022 }
-  };
-
-  const oceanMat = new THREE.ShaderMaterial({
-    uniforms: oceanUniforms,
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uWaveAmp;
-      varying vec3 vWorldPos;
-      varying float vWave;
-
-      void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        float w1 = sin(worldPos.x * 0.022 + uTime * 1.45) * cos(worldPos.z * 0.018 + uTime * 1.15);
-        float w2 = sin((worldPos.x * 0.048 - worldPos.z * 0.036) + uTime * 2.1) * 0.5;
-        float h = (w1 + w2) * 0.85 * uWaveAmp;
-        worldPos.y += h;
-        vWave = h;
-        vWorldPos = worldPos.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uDeepColor;
-      uniform vec3 uShallowColor;
-      uniform vec3 uSkyColor;
-      uniform vec3 uFogColor;
-      uniform float uFogDensity;
-
-      varying vec3 vWorldPos;
-      varying float vWave;
-
-      void main() {
-        // Multi-scale procedural water normal for crisp sun glints
-        vec2 p = vWorldPos.xz;
-        float nx = cos(p.x * 0.09 + uTime * 1.9) * 0.06
-                 + cos(p.x * 0.23 - p.y * 0.17 + uTime * 2.8) * 0.045
-                 + sin(p.x * 0.55 + p.y * 0.41 - uTime * 3.4) * 0.025;
-        float nz = sin(p.y * 0.08 + uTime * 1.6) * 0.06
-                 + sin(p.x * 0.19 + p.y * 0.27 - uTime * 2.5) * 0.045
-                 + cos(p.y * 0.61 - p.x * 0.33 + uTime * 3.1) * 0.025;
-        vec3 N = normalize(vec3(nx, 1.0, nz));
-
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.2);
-
-        // Coastal lagoon tint near islands
-        float radial = length(vWorldPos.xz);
-        float lagoon = 1.0 - smoothstep(320.0, 1850.0, radial);
-        vec3 waterBase = mix(uDeepColor, uShallowColor, lagoon * 0.72 + clamp(vWave * 0.25, 0.0, 0.25));
-
-        vec3 R = reflect(-V, N);
-        vec3 col = mix(waterBase, uSkyColor, clamp(fresnel * 0.78, 0.0, 0.85));
-
-        // Crisp sun glitter path (clamped to prevent HDR bloom washout)
-        vec3 H = normalize(uSunDir + V);
-        float specTight = pow(max(dot(N, H), 0.0), 260.0) * 1.35;
-        float specBroad = pow(max(dot(N, H), 0.0), 36.0) * 0.16;
-        col += uSunColor * (specTight + specBroad);
-
-        // Exponential distance fog matching scene.fog
-        float dist = length(cameraPosition - vWorldPos);
-        float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `
-  });
-
-  const oceanGeo = new THREE.PlaneGeometry(18000, 18000, 150, 150);
-  oceanGeo.rotateX(-Math.PI * 0.5);
-  const ocean = new THREE.Mesh(oceanGeo, oceanMat);
-  ocean.position.y = 0;
-  scene.add(ocean);
-
-  // 4. Sculpted Archipelago + Mountain Canyon Terrain
-  const terrainSize = 5400;
-  const terrainSegs = 220;
-  const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs);
-  terrainGeo.rotateX(-Math.PI * 0.5);
-
-  const posAttr = terrainGeo.attributes.position;
-  const colors = new Float32Array(posAttr.count * 3);
-  const sandCol = new THREE.Color(0xe6ccb2);
-  const grassCol = new THREE.Color(0x2d6a4f);
-  const forestCol = new THREE.Color(0x1b4332);
-  const rockCol = new THREE.Color(0x475569);
-  const snowCol = new THREE.Color(0xf1f5f9);
-  const vCol = new THREE.Color();
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const x = posAttr.getX(i);
-    const z = posAttr.getZ(i);
-    const y = getTerrainHeight(x, z);
-    posAttr.setY(i, y);
-
-    if (y < 4.5) {
-      vCol.copy(sandCol);
-    } else if (y < 65) {
-      vCol.copy(grassCol).lerp(forestCol, smoothstep(8, 65, y));
-    } else if (y < 195) {
-      vCol.copy(forestCol).lerp(rockCol, smoothstep(65, 165, y));
-    } else if (y < 275) {
-      vCol.copy(rockCol).lerp(snowCol, smoothstep(215, 275, y));
-    } else {
-      vCol.copy(snowCol);
-    }
-
-    colors[i * 3] = vCol.r;
-    colors[i * 3 + 1] = vCol.g;
-    colors[i * 3 + 2] = vCol.b;
-  }
-  terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  terrainGeo.computeVertexNormals();
-
-  const terrainMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.88,
-    metalness: 0.04,
-    flatShading: false
-  });
-  const terrain = new THREE.Mesh(terrainGeo, terrainMat);
-  terrain.receiveShadow = true;
-  scene.add(terrain);
 
   // 5. Island Airbase Runway, Control Tower, Radar & Approach Lights (at y = 14.2m)
   const airbaseGroup = new THREE.Group();
@@ -828,7 +666,7 @@ export function createFlightWorld(scene, callbacks = {}) {
   const runwayMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(46, 940).rotateX(-Math.PI * 0.5),
     new THREE.MeshStandardMaterial({
-      map: createRunwayTexture(),
+      map: paving(),
       roughness: 0.78,
       metalness: 0.1
     })
@@ -836,46 +674,7 @@ export function createFlightWorld(scene, callbacks = {}) {
   runwayMesh.receiveShadow = true;
   airbaseGroup.add(runwayMesh);
 
-  // Taxiway Apron + 2 Hangars + Control Tower
-  const apron = new THREE.Mesh(
-    new THREE.PlaneGeometry(58, 220).rotateX(-Math.PI * 0.5),
-    new THREE.MeshStandardMaterial({ color: 0x262f3d, roughness: 0.85 })
-  );
-  apron.position.set(52, -0.04, -40);
-  airbaseGroup.add(apron);
-
-  const bldgMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.45, metalness: 0.3 });
-  const hangarRoofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.5 });
-
-  for (let hIdx = 0; hIdx < 2; hIdx++) {
-    const hangar = new THREE.Mesh(
-      new THREE.CylinderGeometry(14, 14, 34, 16, 1, false, 0, Math.PI).rotateZ(Math.PI * 0.5).rotateY(Math.PI * 0.5),
-      hangarRoofMat
-    );
-    hangar.position.set(66, 0, -95 + hIdx * 54);
-    hangar.castShadow = true;
-    airbaseGroup.add(hangar);
-  }
-
-  // Control Tower + Spinning Radar
-  const towerShaft = new THREE.Mesh(new THREE.BoxGeometry(9, 28, 9), bldgMat);
-  towerShaft.position.set(68, 14, 38);
-  towerShaft.castShadow = true;
-  airbaseGroup.add(towerShaft);
-
-  const towerCab = new THREE.Mesh(
-    new THREE.CylinderGeometry(7.8, 6.2, 5.5, 8),
-    new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.45,
-      metalness: 0.6,
-      roughness: 0.15
-    })
-  );
-  towerCab.position.set(68, 30.5, 38);
-  airbaseGroup.add(towerCab);
-
+  const lightAirport=airfield(airbaseGroup);
   const radarPivot = new THREE.Group();
   radarPivot.position.set(68, 35.2, 38);
   const radarDish = new THREE.Mesh(
@@ -888,7 +687,7 @@ export function createFlightWorld(scene, callbacks = {}) {
   // Runway Edge & Threshold Approach Lights (InstancedMesh for crisp night/sunset glow)
   const rwyLightGeo = new THREE.SphereGeometry(0.45, 8, 8);
   const rwyLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const edgePairs = 26;
+  const edgePairs = 34;
   const totalLights = edgePairs * 2 + 16;
   const rwyLights = new THREE.InstancedMesh(rwyLightGeo, rwyLightMat, totalLights);
   const dummy = new THREE.Object3D();
@@ -929,59 +728,6 @@ export function createFlightWorld(scene, callbacks = {}) {
   // 5B. Nuclear Aircraft Carrier CVN-88 in West Deep-Water Channel
   const { carrierRadar } = buildAircraftCarrier(scene);
 
-  // 6. Volumetric-Style 3D Cumulus Cloud Layer (Single InstancedMesh = ~720 puffs at 60 FPS)
-  const puffGeo = new THREE.IcosahedronGeometry(1, 2);
-  const cloudMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.92,
-    metalness: 0.0,
-    transparent: true,
-    opacity: 0.88
-  });
-
-  const clusterCount = 105;
-  const puffsPerCluster = 7;
-  const totalPuffs = clusterCount * puffsPerCluster;
-  const cloudsInstanced = new THREE.InstancedMesh(puffGeo, cloudMat, totalPuffs);
-  cloudsInstanced.frustumCulled = false;
-
-  const cloudData = [];
-  let puffIndex = 0;
-  for (let c = 0; c < clusterCount; c++) {
-    // Spread clouds high & around the horizon/peaks, keeping low canyon/runway sightlines crisp
-    const angle = (c / clusterCount) * Math.PI * 2 + hash2(c, 3) * 0.5;
-    const radius = 520 + hash2(c, 7) * 2250;
-    const cx = Math.cos(angle) * radius;
-    const cz = Math.sin(angle) * radius;
-    const cy = 340 + hash2(c, 13) * 320;
-    const clusterScale = 0.85 + hash2(c, 19) * 1.15;
-
-    for (let p = 0; p < puffsPerCluster; p++) {
-      const ox = (hash2(c * 11 + p, 1) - 0.5) * 95 * clusterScale;
-      const oy = (hash2(c * 11 + p, 2) - 0.35) * 28 * clusterScale;
-      const oz = (hash2(c * 11 + p, 3) - 0.5) * 78 * clusterScale;
-      const sx = (26 + hash2(c * 11 + p, 4) * 34) * clusterScale;
-      const sy = (15 + hash2(c * 11 + p, 5) * 18) * clusterScale;
-      const sz = (24 + hash2(c * 11 + p, 6) * 32) * clusterScale;
-
-      const shade = 0.72 + (oy > 0 ? 0.16 : -0.10);
-      cloudData.push({ cx, cy, cz, ox, oy, oz, sx, sy, sz, shade });
-
-      dummy.position.set(cx + ox, cy + oy, cz + oz);
-      dummy.scale.set(sx, sy, sz);
-      dummy.rotation.set(0, p * 0.8, 0);
-      dummy.updateMatrix();
-      cloudsInstanced.setMatrixAt(puffIndex, dummy.matrix);
-
-      lColor.setRGB(shade, shade, shade);
-      cloudsInstanced.setColorAt(puffIndex, lColor);
-      puffIndex++;
-    }
-  }
-  cloudsInstanced.instanceMatrix.needsUpdate = true;
-  cloudsInstanced.instanceColor.needsUpdate = true;
-  scene.add(cloudsInstanced);
-
   // 7. Aerial Speed Dust / Cloud Mist Motes around Aircraft (enhances 3D speed sensation)
   const moteCount = 360;
   const motePositions = new Float32Array(moteCount * 3);
@@ -995,9 +741,9 @@ export function createFlightWorld(scene, callbacks = {}) {
   moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
   const moteMat = new THREE.PointsMaterial({
     color: 0xe0f2fe,
-    size: 0.65,
+    size: 0.23,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.21,
     depthWrite: false
   });
   const speedMotes = new THREE.Points(moteGeo, moteMat);
@@ -1048,17 +794,13 @@ export function createFlightWorld(scene, callbacks = {}) {
     sunset: {
       elevation: 7.2,
       azimuth: 215,
-      turbidity: 5.2,
-      rayleigh: 2.35,
-      mieCoefficient: 0.0038,
-      mieDirectionalG: 0.74,
       sunColor: 0xff9e52,
       sunIntensity: 2.3,
       hemiSky: 0xfb923c,
       hemiGround: 0x1e293b,
       hemiIntensity: 0.68,
-      fogColor: 0xc26d48,
-      fogDensity: 0.00013,
+      fogColor: 0xffb88a,
+      fogDensity: 0.000115,
       oceanDeep: 0x071d36,
       oceanShallow: 0x0c546e,
       oceanSky: 0xd97742,
@@ -1068,30 +810,22 @@ export function createFlightWorld(scene, callbacks = {}) {
     day: {
       elevation: 48.0,
       azimuth: 158,
-      turbidity: 2.2,
-      rayleigh: 1.25,
-      mieCoefficient: 0.0024,
-      mieDirectionalG: 0.72,
       sunColor: 0xfffbeb,
-      sunIntensity: 2.45,
+      sunIntensity: 3.05,
       hemiSky: 0x7dd3fc,
       hemiGround: 0x334155,
-      hemiIntensity: 0.78,
-      fogColor: 0x7cc4fa,
-      fogDensity: 0.00010,
-      oceanDeep: 0x062d56,
-      oceanShallow: 0x0891b2,
+      hemiIntensity: 1.18,
+      fogColor: 0x88c5ec,
+      fogDensity: 0.000082,
+      oceanDeep: 0x07588c,
+      oceanShallow: 0x18cdce,
       oceanSky: 0x60a5fa,
       cloudTint: 0xf8fafc,
       starOpacity: 0.0
     },
     night: {
-      elevation: -5.0,
+      elevation: 24.0,
       azimuth: 205,
-      turbidity: 2.8,
-      rayleigh: 0.45,
-      mieCoefficient: 0.0018,
-      mieDirectionalG: 0.7,
       sunColor: 0x60a5fa,
       sunIntensity: 0.55,
       hemiSky: 0x1e3a8a,
@@ -1102,30 +836,24 @@ export function createFlightWorld(scene, callbacks = {}) {
       oceanDeep: 0x020817,
       oceanShallow: 0x082f49,
       oceanSky: 0x172554,
-      cloudTint: 0x475569,
+      cloudTint: 0x2e4468,
       starOpacity: 0.95,
-      waveAmp: 1.0
     },
     storm: {
       elevation: 2.5,
       azimuth: 195,
-      turbidity: 11.0,
-      rayleigh: 0.85,
-      mieCoefficient: 0.009,
-      mieDirectionalG: 0.78,
       sunColor: 0x64748b,
       sunIntensity: 0.72,
       hemiSky: 0x334155,
       hemiGround: 0x090d16,
       hemiIntensity: 0.62,
-      fogColor: 0x141e30,
+      fogColor: 0x41556a,
       fogDensity: 0.00028,
       oceanDeep: 0x040d1a,
       oceanShallow: 0x0f2942,
       oceanSky: 0x1e293b,
-      cloudTint: 0x334155,
+      cloudTint: 0x596a80,
       starOpacity: 0.0,
-      waveAmp: 2.65
     }
   };
 
@@ -1208,23 +936,20 @@ export function createFlightWorld(scene, callbacks = {}) {
   scene.add(sprayPoints);
   let sprayCursor = 0;
 
-  let currentPreset = 'sunset';
+  let currentPreset = 'day';
 
   function applyAtmosphere(presetName) {
-    const p = presets[presetName] || presets.sunset;
+    if (!Object.hasOwn(presets,presetName)) presetName='day';
+    const p = presets[presetName];
     currentPreset = presetName;
 
     const phi = THREE.MathUtils.degToRad(90 - p.elevation);
     const theta = THREE.MathUtils.degToRad(p.azimuth);
     sunDirection.setFromSphericalCoords(1, phi, theta);
 
-    const skyUniforms = sky.material.uniforms;
-    if (skyUniforms.turbidity) skyUniforms.turbidity.value = p.turbidity;
-    if (skyUniforms.rayleigh) skyUniforms.rayleigh.value = p.rayleigh;
-    if (skyUniforms.mieCoefficient) skyUniforms.mieCoefficient.value = p.mieCoefficient;
-    if (skyUniforms.mieDirectionalG) skyUniforms.mieDirectionalG.value = p.mieDirectionalG;
-    if (skyUniforms.sunPosition) skyUniforms.sunPosition.value.copy(sunDirection);
-
+    scenery.apply(presetName,p,sunDirection);
+    lightAirport(presetName);
+    rwyLightMat.color.setScalar(presetName==="day"?1.2:4.6);
     sunLight.color.setHex(p.sunColor);
     sunLight.intensity = p.sunIntensity;
 
@@ -1235,17 +960,8 @@ export function createFlightWorld(scene, callbacks = {}) {
     scene.fog.color.setHex(p.fogColor);
     scene.fog.density = p.fogDensity;
 
-    oceanUniforms.uWaveAmp.value = p.waveAmp || 1.0;
-    oceanUniforms.uSunDir.value.copy(sunDirection).normalize();
-    oceanUniforms.uSunColor.value.setHex(p.sunColor);
-    oceanUniforms.uDeepColor.value.setHex(p.oceanDeep);
-    oceanUniforms.uShallowColor.value.setHex(p.oceanShallow);
-    oceanUniforms.uSkyColor.value.setHex(p.oceanSky);
-    oceanUniforms.uFogColor.value.setHex(p.fogColor);
-    oceanUniforms.uFogDensity.value = p.fogDensity;
-
-    cloudMat.color.setHex(p.cloudTint);
     starMat.opacity = p.starOpacity;
+    stars.visible = p.starOpacity>0;
     rainLines.visible = presetName === 'storm';
     if (presetName !== 'storm') {
       boltMat.opacity = 0;
@@ -1253,7 +969,7 @@ export function createFlightWorld(scene, callbacks = {}) {
     }
   }
 
-  applyAtmosphere('sunset');
+  applyAtmosphere('day');
 
   const leftWorld = new THREE.Vector3();
   const rightWorld = new THREE.Vector3();
@@ -1265,6 +981,7 @@ export function createFlightWorld(scene, callbacks = {}) {
     waypoints,
     gateGroup,
     applyAtmosphere,
+    setQuality: scenery.setQuality,
     getPreset: () => currentPreset,
     resetTrails() {
       leftRibbon.reset();
@@ -1272,26 +989,14 @@ export function createFlightWorld(scene, callbacks = {}) {
       centerSmokeRibbon.reset();
     },
     update(dt, time, aircraftObj, flightState) {
-      oceanUniforms.uTime.value = time;
       radarPivot.rotation.y = time * 1.4;
       carrierRadar.rotation.y = -time * 1.65;
 
       aircraftObj.mesh.updateMatrixWorld();
       aircraftObj.mesh.getWorldPosition(planePos);
 
-      // Subtle cloud drift
-      const driftZ = (time * 3.2) % 5200;
-      for (let i = 0; i < cloudData.length; i++) {
-        const cd = cloudData[i];
-        let z = cd.cz + driftZ;
-        if (z > 2600) z -= 5200;
-        dummy.position.set(cd.cx + cd.ox, cd.cy + cd.oy, z + cd.oz);
-        dummy.scale.set(cd.sx, cd.sy, cd.sz);
-        dummy.rotation.set(0, (i % 7) * 0.8, 0);
-        dummy.updateMatrix();
-        cloudsInstanced.setMatrixAt(i, dummy.matrix);
-      }
-      cloudsInstanced.instanceMatrix.needsUpdate = true;
+      scenery.update(time,planePos);
+      stars.position.copy(planePos);
 
       for (let i = 0; i < gateRings.length; i++) {
         const s = 1.0 + Math.sin(time * 2.8 + i * 0.9) * 0.04;

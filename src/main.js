@@ -4,7 +4,14 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createEdgePass } from './antialias.js';
+import {createRacer} from './racer.js';
+import {enhanceMotion} from './flightMotion.js';
+import {configurePaint} from './aircraft.js';
+import { mountStudio } from './studio.js';
+import { createCruise } from './cruise.js';
+let studio;
+
 
 import {
   createFighterJet,
@@ -37,21 +44,17 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance'
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.35, 2200/Math.max(innerWidth,innerHeight)));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.62;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
-const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-scene.environment = envRT.texture;
-scene.environmentIntensity = 0.46;
-
 const camera = new THREE.PerspectiveCamera(
   58,
   window.innerWidth / window.innerHeight,
@@ -71,6 +74,7 @@ const outputPass = new OutputPass();
 composer.addPass(renderPass);
 composer.addPass(bloomPass);
 composer.addPass(outputPass);
+composer.addPass(createEdgePass());
 
 const orbitControls = new OrbitControls(camera, renderer.domElement);
 orbitControls.enableDamping = true;
@@ -86,7 +90,10 @@ const audio = createFlightAudio();
 const world = createFlightWorld(scene, {
   onThunder: () => audio.playThunder()
 });
-const combat = createCombatSystem(scene, audio);
+const classic = new THREE.Group();
+scene.add(classic);
+const combat = createCombatSystem(classic, audio);
+const cruise = createCruise(getTerrainHeight);
 const wingmen = createWingmenSystem(scene);
 const vaporCone = createVaporCone();
 
@@ -95,8 +102,10 @@ const fleet = {
   swing: createSwingWingJet(),
   hypersonic: createHypersonicJet(),
   airliner: createWidebodyAirliner(),
-  prop: createPropPlane()
+  prop: createPropPlane(),
+  racer:createRacer()
 };
+for(const plane of Object.values(fleet))enhanceMotion(plane);
 
 const aircraftRig = new THREE.Group();
 aircraftRig.position.set(0, 74, 180);
@@ -161,21 +170,22 @@ const flightState = {
 };
 
 function showBanner(msg, duration = 3.2) {
+  if(studio && !studio.parked && !studio.legacy && !studio.menu && flightState.hudVisible)studio.notice(msg.replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/u,'').split('//')[0].trim(),duration*800);
   flightState.statusBanner = msg;
   flightState.statusBannerTimer = duration;
 }
 
-window.addEventListener('pointerdown', () => audio.unlock(), { passive: true });
+window.addEventListener('pointerdown', () => {if(!studio?.parked)audio.unlock()}, { passive: true });
 
 // Mouse Fly-By-Wire Virtual Stick Listener
 window.addEventListener('pointermove', (e) => {
-  if (!flightState.mouseStick) return;
+  if (studio?.parked || studio?.menu || studio?.paused || !flightState.mouseStick) return;
   flightState.mouseX = (e.clientX / window.innerWidth) * 2 - 1;
   flightState.mouseY = (e.clientY / window.innerHeight) * 2 - 1;
 });
 
 renderer.domElement.addEventListener('mousedown', (e) => {
-  if (!flightState.mouseStick || flightState.cameraMode === 'orbit') return;
+  if (!studio?.legacy || studio.parked || studio.menu || !flightState.mouseStick || flightState.cameraMode === 'orbit') return;
   if (e.button === 0) setGunFiring(true);
   if (e.button === 2) fireMissileWithBay();
 });
@@ -188,8 +198,11 @@ renderer.domElement.addEventListener('contextmenu', (e) => {
 
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
+  if(studio?.parked||e.target.tagName==='INPUT')return;
   audio.unlock();
   const code = e.code;
+  if(studio?.parked || studio?.menu || studio?.paused || e.metaKey || e.altKey)return;
+  if(!studio?.legacy && !/^(Arrow|Shift|Control|Space|Digit|Key[WASDQEBVUOYRPLKGCTHM])/.test(code))return;
   keys.add(code);
 
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
@@ -226,6 +239,7 @@ window.addEventListener('keydown', (e) => {
   if (code === 'Digit3') selectAircraft('hypersonic');
   if (code === 'Digit4') selectAircraft('airliner');
   if (code === 'Digit5') selectAircraft('prop');
+  if (code === 'Digit6') selectAircraft('racer');
 });
 
 window.addEventListener('keyup', (e) => {
@@ -238,11 +252,12 @@ window.addEventListener('keyup', (e) => {
 // 4. UI Controls & Synchronizers
 // ============================================================================
 const AIRCRAFT_NAMES = {
-  fighter: '歼-X 五代重型隐身战机',
-  swing: 'VF-88 可变后掠翼舰载战机',
-  hypersonic: 'HX-6 暗星六代高超音速战机',
-  airliner: 'Aero-929 四发宽体洲际客机',
-  prop: 'Extra-X 竞速特技螺旋桨战机'
+  racer:'NX-7 流光 · 双尾撑竞速机',
+  fighter: 'J-X 逐光 · 双发喷气机',
+  swing: 'VF-88 游隼 · 可变后掠翼',
+  hypersonic: 'HX-6 暗星 · 试验飞行器',
+  airliner: 'A-929 远洋 · 四发宽体客机',
+  prop: 'EX-X 流星 · 螺旋桨特技机'
 };
 
 const FORMATION_LABELS = {
@@ -324,10 +339,12 @@ function syncUIButtons() {
     audioBtn.classList.toggle('active', on);
     audioBtn.textContent = on ? '🔊 音效 (M)' : '🔇 静音 (M)';
   }
+  studio?.sync();
 }
 
 function selectAircraft(type) {
   if (!fleet[type] || activeAircraft.type === type) return;
+  if(type==='racer'&&studio?.legacy)studio.setMode(false);
   activeAircraft.mesh.visible = false;
   activeAircraft = fleet[type];
   activeAircraft.mesh.visible = true;
@@ -390,20 +407,23 @@ function toggleAirbrake() {
 
 function setAtmosphere(preset) {
   world.applyAtmosphere(preset);
-  bloomPass.strength = preset === 'night' || preset === 'storm' ? 0.56 : preset === 'sunset' ? 0.26 : 0.18;
-  renderer.toneMappingExposure = preset === 'night' ? 0.96 : preset === 'storm' ? 0.84 : preset === 'sunset' ? 0.62 : 0.58;
+  bloomPass.strength = ({night:.26,storm:.13,sunset:.115,day:.07})[preset];
+  bloomPass.threshold=1.56;
+  renderer.toneMappingExposure = ({night:.95,storm:.83,sunset:.68,day:.66})[preset];
+  studio?.sky(preset);
   if (preset === 'storm') {
     showBanner('⛈️ 雷暴锋面已生成 // 注意狂浪、强降水与高空闪电!', 3.4);
   }
   syncUIButtons();
 }
 
-const camOrder = ['chase', 'orbit', 'cockpit', 'flyby'];
+const camOrder = ['chase', 'orbit', 'cockpit','wing','formation', 'flyby'];
 let flybyAnchor = new THREE.Vector3();
 let flybyCooldown = 0;
 
 function setCameraMode(mode) {
   flightState.cameraMode = mode;
+  snapCam = true;
   orbitControls.enabled = mode === 'orbit';
   if (mode === 'orbit') {
     const dist = activeAircraft.type === 'airliner' ? 25 : 19;
@@ -464,7 +484,9 @@ function startApproach(mode) {
   flightState.mouseStick = false;
   world.resetTrails();
 
+  snapCam = true;
   if (mode === 'cruise') {
+    restoreCruise();
     flightState.gearDown = false;
     flightState.autopilot = true;
     flightState.throttle = 0.74;
@@ -507,6 +529,7 @@ function startApproach(mode) {
 }
 
 function triggerBarrelRoll() {
+  if(!studio?.legacy && flightState.autopilot)setAutopilot(false);
   if (!flightState.barrelRollActive && !flightState.onDeck) {
     flightState.barrelRollActive = true;
     flightState.barrelRollTimer = 0;
@@ -515,7 +538,7 @@ function triggerBarrelRoll() {
 
 function toggleGear() {
   flightState.gearDown = !flightState.gearDown;
-  showBanner(flightState.gearDown ? '🛞 起落架、着陆探照光束与舰载尾钩已放下' : '🛞 起落架已收起', 2.4);
+  showBanner(flightState.gearDown ? '正在放下起落架' : '正在收起起落架', 1.8);
   syncUIButtons();
 }
 
@@ -529,7 +552,7 @@ function cycleSmoke() {
 function toggleHud() {
   flightState.hudVisible = !flightState.hudVisible;
   hudCanvas.style.opacity = flightState.hudVisible ? '1' : '0';
-  world.gateGroup.visible = flightState.hudVisible && flightState.missionMode === 'cruise';
+  studio?.overlay(flightState.hudVisible);
   syncUIButtons();
 }
 
@@ -591,6 +614,18 @@ const toTargetVec = new THREE.Vector3();
 const smoothCamPos = new THREE.Vector3(0, 82, 204);
 const smoothCamLook = new THREE.Vector3(0, 74, 160);
 const prevOrbitPlanePos = new THREE.Vector3().copy(aircraftRig.position);
+const followOffset = new THREE.Vector3();
+const followLook = new THREE.Vector3();
+let snapCam = true;
+function restoreCruise(){
+  Object.assign(flightState,{missionMode:'cruise',waypointIndex:0,gearDown:false,airbrake:false,autopilot:true,
+    mouseStick:false,boost:false,onDeck:false,arrestedWire:false,catapultTimer:0,speed:126,throttle:.72,
+    roll:0,pitch:-.08,yaw:0,rollInput:0,pitchInput:0,yawInput:0,gForce:1,barrelRollActive:false,barrelRollAngle:0,barrelRollTimer:0,statusBannerTimer:0});
+  aircraftRig.position.set(0,132,397);
+  cruise.reset();snapCam=true;
+  world.resetTrails();wingmen.reset?.();prevOrbitPlanePos.copy(aircraftRig.position);
+}
+
 
 function getActiveIlsTarget() {
   if (flightState.missionMode === 'carrier_ils') {
@@ -619,6 +654,10 @@ function updateFlightPhysics(dt) {
   if (flightState.bayOpenTimer > 0) flightState.bayOpenTimer = Math.max(0, flightState.bayOpenTimer - dt);
   if (flightState.bridgeCooldown > 0) flightState.bridgeCooldown -= dt;
 
+  if(!studio.legacy && flightState.missionMode==='cruise' && flightState.autopilot){
+    cruise.update(dt,flightState,aircraftRig,activeAircraft);return;
+  }
+  cruise.release();
   if (flightState.onDeck) {
     flightState.pitch = THREE.MathUtils.lerp(flightState.pitch, 0, dt * 8);
     flightState.roll = THREE.MathUtils.lerp(flightState.roll, 0, dt * 8);
@@ -780,9 +819,10 @@ function updateFlightPhysics(dt) {
     }
   }
 
-  flightState.pitchInput = THREE.MathUtils.lerp(flightState.pitchInput, targetPitchCmd, dt * 7.5);
-  flightState.rollInput = THREE.MathUtils.lerp(flightState.rollInput, targetRollCmd, dt * 8.0);
-  flightState.yawInput = THREE.MathUtils.lerp(flightState.yawInput, targetYawCmd, dt * 6.0);
+  const responsiveness=({fighter:1,swing:.93,hypersonic:.81,airliner:.56,prop:1.18,racer:1.09})[activeAircraft.type] || 1;
+  flightState.pitchInput = THREE.MathUtils.lerp(flightState.pitchInput,targetPitchCmd,1-Math.exp(-dt*7.5*responsiveness));
+  flightState.rollInput = THREE.MathUtils.lerp(flightState.rollInput, targetRollCmd, 1-Math.exp(-dt*8*responsiveness));
+  flightState.yawInput = THREE.MathUtils.lerp(flightState.yawInput, targetYawCmd, 1-Math.exp(-dt*6*responsiveness));
 
   const agility = activeAircraft.agility || 1.15;
   flightState.pitch = THREE.MathUtils.clamp(flightState.pitch + flightState.pitchInput * 1.15 * agility * dt, -1.05, 1.05);
@@ -846,7 +886,7 @@ function updateFlightPhysics(dt) {
 }
 
 function updateCamera(dt, time) {
-  const targetFov = flightState.cameraMode === 'cockpit'
+  const targetFov = flightState.cameraMode === 'wing' ? 67 : flightState.cameraMode === 'cockpit'
     ? (flightState.boost ? 76 : 66)
     : (flightState.boost ? 70 : 56);
   if (Math.abs(camera.fov - targetFov) > 0.05) {
@@ -854,31 +894,35 @@ function updateCamera(dt, time) {
     camera.updateProjectionMatrix();
   }
 
-  if (flightState.cameraMode === 'chase') {
-    const formWide = wingmen.getMode() !== 'solo' ? 5.5 : 0.0;
-    const baseDist = (activeAircraft.type === 'airliner' ? 25.5 : 19.2) + formWide;
-    const chaseDist = flightState.boost ? baseDist + 3.0 : baseDist;
-    const chaseHeight = (activeAircraft.type === 'airliner' ? 6.4 : 4.8) + formWide * 0.18;
-    const idealOffset = new THREE.Vector3(0, chaseHeight, chaseDist);
-    const camEuler = new THREE.Euler(flightState.pitch * 0.55, flightState.yaw, flightState.roll * 0.32, 'YXZ');
-    idealOffset.applyEuler(camEuler).add(aircraftRig.position);
-
-    if (flightState.boost || flightState.gunFiring) {
-      const amp = flightState.gunFiring ? 0.08 : 0.05;
-      idealOffset.x += Math.sin(time * 58) * amp;
-      idealOffset.y += Math.cos(time * 64) * amp;
-    }
-
-    const lookTarget = new THREE.Vector3(0, 1.2, -16)
-      .applyQuaternion(aircraftRig.quaternion)
-      .add(aircraftRig.position);
-
-    smoothCamPos.lerp(idealOffset, 1.0 - Math.exp(-8.5 * dt));
-    smoothCamLook.lerp(lookTarget, 1.0 - Math.exp(-12.0 * dt));
-
-    camera.position.copy(smoothCamPos);
-    camera.up.set(0, 1, 0);
+  if (flightState.cameraMode === 'chase' || flightState.cameraMode==='formation') {
+    const wide = flightState.cameraMode==='formation';
+    const size=({fighter:1,airliner:1.36,swing:1.1,prop:.78,hypersonic:1.1,racer:1.02})[activeAircraft.type]||1;
+    const dist=(wide?73:18.6*size)*Math.max(1,1.17/camera.aspect);
+    const climb=new THREE.Euler(flightState.pitch*.76,flightState.yaw,flightState.roll*.28,'YXZ');
+    const eye=new THREE.Vector3(0,wide?16:5.14*size,dist+(flightState.boost?2:0)).applyEuler(climb);
+    const gaze=new THREE.Vector3(0,wide?1.8:1.35,-11*size).applyQuaternion(aircraftRig.quaternion);
+    const bump=(world.getPreset()==='storm'?.107:.018)*(flightState.boost?1.65:1);
+    eye.x+=bump*Math.sin(time*5.6);eye.y+=bump*(Math.sin(time*6.1)+Math.sin(time*11.1)*.54);
+    followOffset.lerp(eye,snapCam?1:1-Math.exp(-dt*8.7));
+    followLook.lerp(gaze,snapCam?1:1-Math.exp(-dt*13));
+    camera.position.copy(aircraftRig.position).add(followOffset);
+    camera.position.y=Math.max(camera.position.y, getTerrainHeight(camera.position.x,camera.position.z)+3.5);
+    smoothCamLook.copy(aircraftRig.position).add(followLook);
+    camera.up.set(0,1,0).applyAxisAngle(forwardVec.set(0,0,1).applyQuaternion(aircraftRig.quaternion),flightState.roll*.17);
     camera.lookAt(smoothCamLook);
+    snapCam=false;
+  } else if (flightState.cameraMode === 'wing') {
+    // A chase camera mounted just behind the wing. Keep the view relative to the current model.
+    const tip=activeAircraft.wingtipLeft;
+    const span=Math.max(4.2,Math.abs(tip.x));
+    const lens=1+Math.max(0,1-camera.aspect)*.84;
+    const offset=new THREE.Vector3(-span*(1.01+.56*lens),span*(.31+.11*lens)+.14,tip.z+span*(.49*lens));
+    const gaze=new THREE.Vector3(-span*.32,.63,-span*.23);
+    const noise=world.getPreset()==='storm'?.075:.012;
+    offset.y+=noise*(Math.sin(time*6.15)+Math.cos(time*10.3)*.48);
+    camera.position.copy(offset).applyMatrix4(aircraftRig.matrixWorld);
+    camera.up.set(0,1,0).applyQuaternion(aircraftRig.quaternion);
+    camera.lookAt(gaze.applyMatrix4(aircraftRig.matrixWorld));
   } else if (flightState.cameraMode === 'orbit') {
     const deltaMove = aircraftRig.position.clone().sub(prevOrbitPlanePos);
     camera.position.add(deltaMove);
@@ -887,6 +931,9 @@ function updateCamera(dt, time) {
     orbitControls.update();
   } else if (flightState.cameraMode === 'cockpit') {
     const camPos = activeAircraft.cockpitCamPos.clone().applyMatrix4(aircraftRig.matrixWorld);
+    const buffet=world.getPreset()==='storm'?.055:.015;
+    camPos.y+=Math.sin(time*5.7)*buffet;
+    camPos.x+=Math.sin(time*7.2)*buffet*.81;
     const lookPos = activeAircraft.cockpitLookOffset.clone().applyMatrix4(aircraftRig.matrixWorld);
     const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(aircraftRig.quaternion);
     camera.position.copy(camPos);
@@ -1344,7 +1391,47 @@ window.addEventListener('resize', () => {
   resizeHudCanvas();
 });
 
+function clearKeys() {
+  keys.clear();
+  flightState.boost=false;
+  flightState.gunFiring=false;
+  flightState.mouseX=flightState.mouseY=0;
+}
+studio=mountStudio({
+  renderer,scene,pmrem:pmremGenerator,flight:flightState,rig:aircraftRig,world,controls:orbitControls,classic,
+  api:{
+    current:()=>activeAircraft, select:selectAircraft, setSky:setAtmosphere,cycleCamera,auto:setAutopilot,sync:syncUIButtons,
+    clearKeys,soundOn:()=>audio.isEnabled(),toggleAudio,unlock:()=>audio.unlock(),
+    color:()=>LIVERY_ORDER[liveryIndex]||'custom',cyclePaint:cycleLivery,
+    custom(spec){
+      if(!configurePaint(spec))return;
+      liveryIndex=-1;currentLiveryName=applyFleetLivery(fleet,'custom');wingmen.setLivery('custom');
+    },
+    wing(){setCameraMode(flightState.cameraMode==='wing'?'chase':'wing')},
+    paint(id){liveryIndex=Math.max(0,LIVERY_ORDER.indexOf(id));currentLiveryName=applyFleetLivery(fleet,id);wingmen.setLivery(id)},
+    start(){restoreCruise();setCameraMode('chase');},
+    quality(id){
+      const ratio=Math.min(window.devicePixelRatio||1, id==='low'?1:id==='medium'?1.35:2,
+        Math.max(.65,(id==='low'?1440:id==='medium'?2250:3200)/Math.max(innerWidth,innerHeight))) * (id==='low'?.82:1);
+      renderer.setPixelRatio(ratio);composer.setPixelRatio(ratio);
+      renderer.shadowMap.enabled=id!=='low';
+    }
+  }
+});
+let graphicsLost=false;
+renderer.domElement.addEventListener('webglcontextlost',event=>{
+  event.preventDefault();
+  graphicsLost=true;
+  clearKeys();
+  studio.notice('图形连接中断，正在恢复…',30000);
+});
+renderer.domElement.addEventListener('webglcontextrestored',()=>{
+  graphicsLost=false;
+  studio.restore();
+  lastTime=performance.now();
+});
 let lastTime = performance.now();
+let elapsed=0;
 let fpsFrames = 0;
 let fpsAccum = 0;
 const fpsBadge = document.getElementById('fps-readout');
@@ -1352,10 +1439,12 @@ const fpsBadge = document.getElementById('fps-readout');
 function animate(now) {
   requestAnimationFrame(animate);
 
-  const rawDt = (now - lastTime) * 0.001;
+  if(graphicsLost || document.hidden)return;
+  const rawDt = Math.max(0,(now - lastTime) * 0.001);
   lastTime = now;
-  const dt = Math.min(rawDt, 0.05);
-  const elapsed = now * 0.001;
+  const dt = studio.paused ? 0:Math.min(rawDt, .05);
+  if(studio.parked){studio.drawHangar();fpsAccum=fpsFrames=0;return}
+  elapsed+=dt;
 
   fpsFrames++;
   fpsAccum += rawDt;
@@ -1365,7 +1454,8 @@ function animate(now) {
     fpsAccum = 0;
   }
 
-  updateFlightPhysics(dt);
+  if(!studio.paused)updateFlightPhysics(dt);
+  aircraftRig.visible=flightState.cameraMode!=='cockpit';
   aircraftRig.updateMatrixWorld();
 
   vaporCone.update(flightState.mach, elapsed);
@@ -1374,7 +1464,7 @@ function animate(now) {
   world.update(dt, elapsed, activeAircraft, flightState);
 
   const allowEnemyFire = flightState.missionMode === 'cruise' && !flightState.onDeck;
-  combat.update(
+  if(studio.legacy && !studio.paused)combat.update(
     dt,
     aircraftRig,
     flightState.speed,
@@ -1385,7 +1475,7 @@ function animate(now) {
   );
 
   const lockState = combat.getLockState();
-  audio.update(dt, activeAircraft.type, {
+  if(!studio.paused)audio.update(dt, activeAircraft.type, {
     throttle: flightState.throttle,
     boost: flightState.boost,
     speed: flightState.speed,
@@ -1396,9 +1486,10 @@ function animate(now) {
   });
 
   updateCamera(dt, elapsed);
-  drawTacticalHud(elapsed);
-
-  composer.render();
+  if(studio.legacy && aircraftRig.visible)drawTacticalHud(elapsed);
+  else hudCtx.clearRect(0,0,innerWidth,innerHeight);
+  if(studio.quality==='low')renderer.render(scene,camera);else composer.render();
+  studio.flight(elapsed,dt);
 }
 
 requestAnimationFrame(animate);

@@ -163,7 +163,18 @@ export function createFlightAudio() {
       const { throttle, boost, speed, gForce, airbrake, lockProgress, isLocked } = state;
       const pwr = boost ? 1.38 : throttle;
 
-      if (aircraftType === 'prop') {
+      if(aircraftType==='racer'){
+        const load=Math.min(1.25,pwr+.00076*speed);
+        engineOscLow.frequency.setTargetAtTime(59+load*62,now,.17);
+        engineFilter.frequency.setTargetAtTime(234+load*385,now,.12);
+        engineGain.gain.setTargetAtTime(.048+load*.044,now,.11);
+        propLfo.frequency.setTargetAtTime(19+load*31,now,.15);
+        propLfoGain.gain.setTargetAtTime(.032,now,.1);
+        engineOscHigh.frequency.setTargetAtTime(388+load*393,now,.21);
+        whineGain.gain.setTargetAtTime(.005+load*.007,now,.15);
+        rumbleFilter.frequency.setTargetAtTime(170+load*100,now,.1);
+        rumbleGain.gain.setTargetAtTime(.072+load*.042,now,.12);
+      }else if (aircraftType === 'prop') {
         // Aerobatic Turboprop / Radial chop
         engineOscLow.frequency.setTargetAtTime(44 + pwr * 54, now, 0.08);
         engineFilter.frequency.setTargetAtTime(340 + pwr * 420, now, 0.08);

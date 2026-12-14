@@ -7,6 +7,8 @@ import {
   createPropPlane,
   applyFleetLivery
 } from './aircraft.js';
+import {createRacer} from './racer.js';
+import {enhanceMotion} from './flightMotion.js';
 import { WingtipRibbon } from './world.js';
 
 function buildFullFleet() {
@@ -15,7 +17,8 @@ function buildFullFleet() {
     swing: createSwingWingJet(),
     hypersonic: createHypersonicJet(),
     airliner: createWidebodyAirliner(),
-    prop: createPropPlane()
+    prop: createPropPlane(),
+    racer: createRacer()
   };
 }
 
@@ -56,6 +59,7 @@ export function createWingmenSystem(scene) {
   const wingmen = slots.map((slot) => {
     const rig = new THREE.Group();
     const fleet = buildFullFleet();
+    for(const plane of Object.values(fleet))enhanceMotion(plane);
     for (const k of Object.keys(fleet)) {
       fleet[k].mesh.visible = k === 'fighter';
       rig.add(fleet[k].mesh);
@@ -108,6 +112,7 @@ export function createWingmenSystem(scene) {
   const rightAxis = new THREE.Vector3();
 
   return {
+    reset(){breakTimer=0;for(const w of wingmen){w.initialized=false;w.leftTrail.reset();w.rightTrail.reset();}},
     getMode: () => formationMode,
 
     cycleMode() {
