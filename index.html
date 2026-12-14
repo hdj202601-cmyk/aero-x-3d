@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AERO-X // 王牌编队·极端气象·全真航电空战沙盒</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --surface: rgba(11, 18, 32, 0.74);
+      --border: rgba(148, 163, 184, 0.22);
+      --fg: #f8fafc;
+      --muted: #cbd5e1;
+      --primary: #38bdf8;
+      --emerald: #34d399;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #060a14;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+    }
+
+    #viewport {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+    }
+
+    #hud-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 5;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .top-bar {
+      position: fixed;
+      top: 10px;
+      left: 14px;
+      right: 14px;
+      z-index: 12;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .brand-pill {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+
+    .brand-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+    }
+
+    .fps-tag {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      color: var(--emerald);
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.32);
+    }
+
+    .panel-group {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .seg-control {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      color: var(--fg);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .btn.active {
+      color: #e0f2fe;
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.48);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.18);
+    }
+
+    .btn.livery-btn {
+      color: #e9d5ff;
+      background: rgba(168, 85, 247, 0.18);
+      border-color: rgba(192, 132, 252, 0.42);
+    }
+    .btn.livery-btn:hover {
+      color: #fff;
+      background: rgba(168, 85, 247, 0.36);
+    }
+
+    .btn.combat-btn {
+      color: #fecdd3;
+      background: rgba(225, 29, 72, 0.2);
+      border-color: rgba(244, 63, 94, 0.45);
+    }
+    .btn.combat-btn:hover {
+      color: #fff;
+      background: rgba(225, 29, 72, 0.42);
+      border-color: rgba(244, 63, 94, 0.85);
+    }
+
+    .btn.flare-btn {
+      color: #fef3c7;
+      background: rgba(234, 179, 8, 0.18);
+      border-color: rgba(250, 204, 21, 0.42);
+    }
+    .btn.flare-btn:hover {
+      color: #fff;
+      background: rgba(234, 179, 8, 0.38);
+    }
+
+    .btn.boost-btn {
+      color: #ffedd5;
+      background: rgba(249, 115, 22, 0.18);
+      border-color: rgba(251, 146, 60, 0.42);
+    }
+    .btn.boost-btn:hover,
+    .btn.boost-active {
+      color: #ffffff;
+      background: rgba(249, 115, 22, 0.48);
+      border-color: rgba(251, 146, 60, 0.88);
+      box-shadow: 0 0 16px rgba(249, 115, 22, 0.45);
+    }
+
+    .bottom-dock {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 12;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      width: max-content;
+      max-width: calc(100vw - 20px);
+    }
+
+    .key-hints {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(11, 18, 32, 0.58);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      backdrop-filter: blur(10px);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      margin-right: 2px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 10px;
+      color: #f8fafc;
+    }
+
+    @media (max-width: 960px) {
+      .key-hints { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport"></div>
+  <canvas id="hud-canvas"></canvas>
+
+  <!-- Top Controls -->
+  <header class="top-bar">
+    <div class="top-row">
+      <div class="brand-pill">
+        <span class="status-dot"></span>
+        <span class="brand-title">AERO-X // 王牌编队空战沙盒</span>
+        <span id="fps-readout" class="fps-tag">60 FPS</span>
+        <button id="btn-audio" class="btn active" title="切换 Web Audio 合成音效 (M)">🔊 音效 (M)</button>
+      </div>
+
+      <!-- 5-Aircraft Fleet + Livery + AI Wingmen Formation -->
+      <div class="panel-group">
+        <div class="seg-control" title="实时切换全编队 5 款高精度 3D 飞机 (快捷键 1 ~ 5)">
+          <button class="btn active" data-aircraft="fighter">1 ✈️ 五代隐身</button>
+          <button class="btn" data-aircraft="swing">2 🦅 可变翼</button>
+          <button class="btn" data-aircraft="hypersonic">3 🛸 六代暗星</button>
+          <button class="btn" data-aircraft="airliner">4 🛫 四发客机</button>
+          <button class="btn" data-aircraft="prop">5 🛩️ 特技桨机</button>
+        </div>
+
+        <div class="seg-control">
+          <button id="btn-livery" class="btn livery-btn" title="切换全编队 PBR 迷彩/王牌涂装 (V)">🎨 战术隐身灰 (V)</button>
+          <button id="btn-formation" class="btn active" title="切换 AI 僚机编队队形 (U)">🦅 三机楔队 (U)</button>
+          <button id="btn-break" class="btn flare-btn" title="王牌飞行表演队三色拉烟四散开花 (O)">🌸 编队开花 (O)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="top-row" style="justify-content: flex-end;">
+      <div class="panel-group">
+        <div class="seg-control" title="切换巡航 / 航母阻拦着舰 / 机场跑道 ILS 进近">
+          <button class="btn active" data-mission="cruise">🧭 峡谷巡航</button>
+          <button class="btn" data-mission="carrier_ils">⚓ 航母着舰 (L)</button>
+          <button class="btn" data-mission="runway_ils">🛬 机场进近 (K)</button>
+        </div>
+
+        <div class="seg-control" title="切换四套大气气象环境（含雷暴闪电与狂浪）">
+          <button class="btn active" data-preset="sunset">🌅 霞光</button>
+          <button class="btn" data-preset="day">☀️ 晴空</button>
+          <button class="btn" data-preset="night">🌙 星夜</button>
+          <button class="btn" data-preset="storm">⛈️ 雷暴闪电</button>
+        </div>
+
+        <div class="seg-control" title="切换摄像机视角 (快捷键 C)">
+          <button class="btn active" data-cam="chase">尾追</button>
+          <button class="btn" data-cam="orbit">360°检视</button>
+          <button class="btn" data-cam="cockpit">座舱</button>
+          <button class="btn" data-cam="flyby">掠影</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Bottom Tactical Combat, Flight & Mechanical Dock -->
+  <footer class="bottom-dock">
+    <div class="seg-control">
+      <button id="btn-autopilot" class="btn active">🧭 自动飞行 (P)</button>
+      <button id="btn-mouse" class="btn" title="开启鼠标指哪飞哪虚拟摇杆（左键火神炮 / 右键导弹）">🖱️ 鼠标摇杆 (Y)</button>
+      <button id="btn-gun" class="btn boost-btn">🔫 火神航炮 (J)</button>
+      <button id="btn-missile" class="btn combat-btn">🚀 导弹 (F)</button>
+      <button id="btn-flare" class="btn flare-btn">✨ 热诱弹规避 (X)</button>
+      <button id="btn-boost" class="btn boost-btn">🔥 加力音爆 (Space)</button>
+      <button id="btn-airbrake" class="btn">🛑 减速板 (B)</button>
+      <button id="btn-roll" class="btn">🌀 横滚规避 (R)</button>
+      <button id="btn-smoke" class="btn active">💨 涡流 (T)</button>
+      <button id="btn-gear" class="btn">🛞 起落架 (G)</button>
+      <button id="btn-hud" class="btn active">🎯 HUD (H)</button>
+    </div>
+
+    <div class="key-hints">
+      <span><kbd>1</kbd>~<kbd>5</kbd> 五大机型</span>
+      <span><kbd>U</kbd> 僚机编队</span>
+      <span><kbd>O</kbd> 编队开花</span>
+      <span><kbd>Y</kbd> 鼠标指哪飞哪</span>
+      <span><kbd>V</kbd> 迷彩涂装</span>
+      <span><kbd>J</kbd> 火神炮</span>
+      <span><kbd>F</kbd> 导弹</span>
+      <span><kbd>X</kbd> 热诱弹骗导弹</span>
+      <span><kbd>B</kbd> 减速板</span>
+      <span>低空贴海激起水幕 · 穿跨海大桥触发特技勋章</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
